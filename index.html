@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>tinySA ULTRA - Web Audio Spectrum & Waterfall Analyzer</title>
+  <!-- Google Fonts for Retro/Tech Aesthetics -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Share+Tech+Mono&family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-container">
+    <header class="app-header">
+      <h1>tinySA ULTRA<sup>+</sup> Audio Analyzer</h1>
+      <p class="subtitle">High-fidelity live audio spectrum & waterfall visualizer powered by Web Audio API</p>
+    </header>
+
+    <!-- Physical tinySA Device Frame -->
+    <div class="tinysa-device" id="tinysaDevice">
+      <!-- Top Bezel Screw & Switches Details -->
+      <div class="device-top-rail">
+        <div class="screw"></div>
+        <div class="power-switch-label">POWER</div>
+        <div class="power-switch-toggle active" id="powerSwitch"></div>
+        <div class="screw"></div>
+      </div>
+
+      <div class="device-body">
+        <!-- Left panel with golden SMA RF/CAL connectors -->
+        <div class="left-port-panel">
+          <div class="sma-connector-wrapper">
+            <span class="port-label bold">CAL</span>
+            <div class="sma-port-arrow">➔</div>
+            <div class="sma-jack cal-port">
+              <div class="sma-gold-hex"></div>
+              <div class="sma-gold-barrel"></div>
+              <div class="sma-inner-pin"></div>
+            </div>
+            <span class="port-sub-label">OUTPUT</span>
+          </div>
+
+          <div class="vertical-panel-divider"></div>
+
+          <div class="sma-connector-wrapper">
+            <span class="port-label text-warning bold">+6dBm RF<br>5VDC Max</span>
+            <div class="warning-triangle">⚠</div>
+            <div class="sma-port-arrow">➔</div>
+            <div class="sma-jack rf-port">
+              <div class="sma-gold-hex"></div>
+              <div class="sma-gold-barrel"></div>
+              <div class="sma-inner-pin"></div>
+            </div>
+            <span class="port-label bold">RF</span>
+            <span class="port-sub-label">INPUT</span>
+          </div>
+        </div>
+
+        <!-- Center Screen and Bezel Frame -->
+        <div class="screen-bezel-frame">
+          <div class="bezel-top-text">
+            <span>ZS-407 Spectrum Analyzer 100kHz - 7.3GHz</span>
+            <span class="bezel-brand">SeeSii</span>
+          </div>
+
+          <!-- The Active Display -->
+          <div class="tinysa-screen" id="tinysaScreen">
+            <!-- Glass reflection gloss effect -->
+            <div class="screen-reflection" id="screenReflection"></div>
+            
+            <!-- CRT scanline overlays -->
+            <div class="crt-scanlines" id="crtScanlines"></div>
+
+            <!-- Canvas Visualizer Elements -->
+            <div class="canvas-container">
+              <div class="canvas-wrapper spectrum-wrapper" id="spectrumWrapper">
+                <canvas id="spectrumCanvas" width="880" height="280"></canvas>
+                
+                <!-- UI Stat Overlays (Screen HUD) inside Spectrum wrapper -->
+                <div class="screen-hud-overlay">
+                  <div class="hud-top-row">
+                    <div class="hud-item bold neon-text" id="hudMarkerInfo">▶ 1T 5.000kHz -100dB</div>
+                    <div class="hud-item" id="hudRefLevel">-10 dBm</div>
+                  </div>
+                  <div class="hud-top-secondary-row">
+                    <div class="hud-item-group">
+                      <div class="hud-item text-green" id="hudAtten">Atten 0dB</div>
+                      <div class="hud-item text-green" id="hudLna">LNA ON</div>
+                    </div>
+                    <div class="hud-item" id="hudDbDiv">10 dB/</div>
+                  </div>
+                  <div class="hud-left-column">
+                    <div class="hud-item text-blue" id="hudRbw">RBW: 43Hz</div>
+                    <div class="hud-item text-blue" id="hudVbw">VBW: 43Hz</div>
+                    <div class="hud-item text-blue" id="hudSweep">Sweep: 25ms</div>
+                  </div>
+                  <div class="hud-bottom-row">
+                    <div class="hud-item text-warning" id="hudStartFreq">START 20 Hz</div>
+                    <div class="hud-item text-warning" id="hudCenterSpan">SPAN 20.0 kHz</div>
+                    <div class="hud-item text-warning" id="hudStopFreq">STOP 20.0 kHz</div>
+                  </div>
+                  <!-- Battery Indicator -->
+                  <div class="battery-indicator" id="batteryIndicator">
+                    <div class="battery-body">
+                      <div class="battery-level" style="width: 85%;"></div>
+                    </div>
+                    <span class="battery-text">85%</span>
+                  </div>
+                  <!-- Audio Status Indicator -->
+                  <div class="audio-source-hud" id="audioSourceHud">SOURCE: DISCONNECTED</div>
+                </div>
+              </div>
+              
+              <!-- Resizable separator -->
+              <div class="screen-divider-line" id="screenDivider"></div>
+              
+              <div class="canvas-wrapper waterfall-wrapper" id="waterfallWrapper">
+                <canvas id="waterfallCanvas" width="880" height="194"></canvas>
+              </div>
+            </div>
+
+            <!-- Touch screen Menu Overlays -->
+            <div class="touch-prompt" id="touchPrompt">TAP SCREEN TO CONFIG</div>
+            
+            <div class="tinysa-touch-menu hidden" id="touchMenu">
+              <div class="menu-header">MENU</div>
+              <div class="menu-list" id="menuList">
+                <!-- Populated dynamically via JS -->
+              </div>
+            </div>
+          </div>
+
+          <div class="bezel-bottom-text">
+            <div class="cal-status"><span class="led-dot green"></span> CALIBRATED</div>
+            <div class="logo-box">
+              <div class="logo-text-large">tinySA</div>
+              <div class="logo-text-small">ULTRA<sup>+</sup></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Side Handgrip and Wheel details -->
+        <div class="right-grip-panel">
+          <div class="grip-groove"></div>
+          <div class="grip-groove"></div>
+          <div class="grip-groove"></div>
+          <div class="jog-wheel-container">
+            <div class="jog-wheel" id="jogWheel">
+              <div class="wheel-notch"></div>
+              <div class="wheel-notch"></div>
+              <div class="wheel-notch"></div>
+              <div class="wheel-notch"></div>
+              <div class="wheel-notch"></div>
+              <div class="wheel-notch"></div>
+            </div>
+            <span class="jog-label">JOG</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- External Controls Dashboard: Immersive Simulator Input Source -->
+    <div class="control-dashboard simulator-inputs">
+      <div class="dashboard-section source-controls">
+        <h3><span class="icon">🔌</span> Signal Input Source</h3>
+        <div class="button-group-row">
+          <button class="btn btn-primary" id="btnStartCapture">
+            <span class="btn-icon">📺</span> Share Tab Audio
+          </button>
+          <button class="btn btn-secondary" id="btnStartMic">
+            <span class="btn-icon">🎙️</span> Microphone Input
+          </button>
+          <button class="btn btn-danger hidden" id="btnStopAudio">
+            <span class="btn-icon">⏹</span> Disconnect
+          </button>
+        </div>
+        
+        <div class="instruction-box">
+          <strong>How to capture other tab audio:</strong>
+          <ol>
+            <li>Click <em>"Share Tab Audio"</em>.</li>
+            <li>In the browser prompt, select the <strong>Chrome/Edge Tab</strong> option.</li>
+            <li>Choose the tab playing audio and <strong class="text-warning">check "Share tab audio"</strong> before sharing!</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="app-footer">
+    <p>Antigravity Analyzer Webapp © 2026. Made with HTML5, CSS3 Grid/Flexbox, and Canvas APIs. Styled accurately to tinySA Ultra specifications.</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
