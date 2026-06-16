@@ -73,7 +73,7 @@ const state = {
     waterfallSpeed: 2,    // pixels scrolled per frame
     maxHold: true,          // render max hold cyan trace
     monitor: true,          // hear the captured audio
-    lna: true,              // LNA gain (+10dB boost)
+    lna: false,             // LNA gain (+10dB boost)
     smoothing: 0.25,        // Web Audio smoothing
     
     // Virtual generator & simulation settings (from removed dashboard widgets)
@@ -85,6 +85,7 @@ const state = {
     scanlines: true
   },
 
+  batteryLevel: 1.0,
 
   // Touch Menu State
   menu: {
@@ -150,10 +151,47 @@ const DOM = {
   audioSourceHud: document.getElementById('audioSourceHud')
 };
 
+// --- Battery Status Syncing ---
+function updateBattery(level) {
+  state.batteryLevel = level;
+  
+  // Update DOM overlays if elements are available
+  const batteryLevelEl = document.querySelector('#batteryIndicator .battery-level');
+  const batteryTextEl = document.querySelector('#batteryIndicator .battery-text');
+  
+  if (batteryLevelEl) {
+    batteryLevelEl.style.width = `${Math.round(level * 100)}%`;
+  }
+  if (batteryTextEl) {
+    batteryTextEl.innerText = `${Math.round(level * 100)}%`;
+  }
+}
+
+function initBatteryStatus() {
+  if (navigator.getBattery) {
+    navigator.getBattery()
+      .then(battery => {
+        updateBattery(battery.level);
+        
+        // Listen for changes
+        battery.addEventListener('levelchange', () => {
+          updateBattery(battery.level);
+        });
+      })
+      .catch(err => {
+        console.warn("Battery status API failed:", err);
+        updateBattery(1.0);
+      });
+  } else {
+    updateBattery(1.0);
+  }
+}
+
 // --- Initialization ---
 window.addEventListener('DOMContentLoaded', () => {
   setupCanvases();
   setupEventListeners();
+  initBatteryStatus();
   updateHUDLabels();
   startDummyAnimation(); // Start grid lines drawing before audio is connected
 });
@@ -393,15 +431,19 @@ function renderCompositeCanvas() {
   const w = comp.width;
   const h = comp.height;
   
-  // Draw spectrum background & canvas
-  ctx.drawImage(spec, 0, 0);
+  // Clear background with screen color so the divider line blends correctly
+  ctx.fillStyle = '#040808';
+  ctx.fillRect(0, 0, w, h);
+  
+  // Draw spectrum background & canvas (stretched horizontally if width differs)
+  ctx.drawImage(spec, 0, 0, w, spec.height);
   
   // Draw divider line
   ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
   ctx.fillRect(0, spec.height, w, 6);
   
-  // Draw waterfall canvas
-  ctx.drawImage(water, 0, spec.height + 6);
+  // Draw waterfall canvas (stretched horizontally if width differs)
+  ctx.drawImage(water, 0, spec.height + 6, w, water.height);
   
   // Draw HUD overlay
   drawHudToCanvasContext(ctx);
@@ -413,8 +455,9 @@ function renderCompositeCanvas() {
 }
 
 function drawHudToCanvasContext(ctx) {
-  const w = DOM.spectrumCanvas.width;
+  const w = ctx.canvas.width;
   const specH = DOM.spectrumCanvas.height;
+  const totalH = ctx.canvas.height;
   
   ctx.fillStyle = '#ffffff';
   ctx.font = '11px "Share Tech Mono", monospace';
@@ -470,22 +513,24 @@ function drawHudToCanvasContext(ctx) {
   ctx.fillText(`SPAN ${formatFrequency(span)}`, w / 2 - 50, specH - 8);
   ctx.fillText(`STOP ${formatFrequency(state.settings.maxFreq)}`, w - 120, specH - 8);
   
-  // Battery Indicator
+  // Battery Indicator (drawn at the bottom-left of the waterfall area)
+  const batX = 10;
+  const batY = totalH - 18;
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 1;
-  ctx.strokeRect(w - 55, specH - 18, 18, 10);
+  ctx.strokeRect(batX, batY, 18, 10);
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(w - 37, specH - 15, 2, 4); // tip
+  ctx.fillRect(batX + 18, batY + 3, 2, 4); // tip
   ctx.fillStyle = '#39ff14';
-  ctx.fillRect(w - 53, specH - 16, 14 * 0.85, 6); // level
+  ctx.fillRect(batX + 2, batY + 2, 14 * state.batteryLevel, 6); // level
   
   ctx.shadowBlur = 0;
 }
 
 function drawTouchMenuToCanvasContext(ctx) {
-  const w = DOM.spectrumCanvas.width;
+  const w = ctx.canvas.width;
   const menuW = 120;
-  const totalH = DOM.compositeCanvas.height;
+  const totalH = ctx.canvas.height;
   
   // Background
   ctx.fillStyle = 'rgba(4, 8, 8, 0.95)';
@@ -2084,22 +2129,13 @@ function handleScreenScroll(event) {
   wheelRotation += event.deltaY > 0 ? 15 : -15;
   DOM.jogWheel.style.transform = `rotate(${wheelRotation}deg)`;
   
-  if (state.marker.active) {
-    // Jog wheel fine-tunes marker frequency
-    const span = state.settings.maxFreq - state.settings.minFreq;
-    const delta = event.deltaY > 0 ? 0.01 : -0.01;
-    
-    state.marker.freq = Math.max(
-      state.settings.minFreq, 
-      Math.min(state.settings.maxFreq, state.marker.freq + span * delta)
-    );
-  } else if (state.isGenActive && state.settings.genWaveform !== 'noise' && !state.isSweepActive) {
+  if (state.isGenActive && state.settings.genWaveform !== 'noise' && !state.isSweepActive) {
     // Jog wheel fine-tunes generator frequency when active
     const delta = event.deltaY > 0 ? -20 : 20; // 20 Hz steps
     state.settings.genFrequency = Math.max(50, Math.min(18000, state.settings.genFrequency + delta));
     updateGenFrequency();
   } else {
-    // If no marker/gen active, jog wheel shifts spectrum reference level
+    // If no gen active, jog wheel shifts spectrum reference level
     const change = event.deltaY > 0 ? -5 : 5;
     state.settings.refLevel = Math.max(-80, Math.min(20, state.settings.refLevel + change));
     updateHUDLabels();

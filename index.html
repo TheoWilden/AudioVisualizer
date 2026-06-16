@@ -12,10 +12,7 @@
 </head>
 <body>
   <div class="app-container">
-    <header class="app-header">
-      <h1>tinySA ULTRA<sup>+</sup> Audio Analyzer</h1>
-      <p class="subtitle">High-fidelity live audio spectrum & waterfall visualizer powered by Web Audio API</p>
-    </header>
+
 
     <!-- Physical tinySA Device Frame -->
     <div class="tinysa-device" id="tinysaDevice">
@@ -99,13 +96,7 @@
                     <div class="hud-item text-warning" id="hudCenterSpan">SPAN 20.0 kHz</div>
                     <div class="hud-item text-warning" id="hudStopFreq">STOP 20.0 kHz</div>
                   </div>
-                  <!-- Battery Indicator -->
-                  <div class="battery-indicator" id="batteryIndicator">
-                    <div class="battery-body">
-                      <div class="battery-level" style="width: 85%;"></div>
-                    </div>
-                    <span class="battery-text">85%</span>
-                  </div>
+
                   <!-- Audio Status Indicator -->
                   <div class="audio-source-hud" id="audioSourceHud">SOURCE: DISCONNECTED</div>
                 </div>
@@ -116,6 +107,13 @@
               
               <div class="canvas-wrapper waterfall-wrapper" id="waterfallWrapper">
                 <canvas id="waterfallCanvas" width="880" height="194"></canvas>
+                <!-- Battery Indicator -->
+                <div class="battery-indicator" id="batteryIndicator">
+                  <div class="battery-body">
+                    <div class="battery-level" style="width: 85%;"></div>
+                  </div>
+                  <span class="battery-text">85%</span>
+                </div>
               </div>
             </div>
 
@@ -145,14 +143,7 @@
           <div class="grip-groove"></div>
           <div class="grip-groove"></div>
           <div class="jog-wheel-container">
-            <div class="jog-wheel" id="jogWheel">
-              <div class="wheel-notch"></div>
-              <div class="wheel-notch"></div>
-              <div class="wheel-notch"></div>
-              <div class="wheel-notch"></div>
-              <div class="wheel-notch"></div>
-              <div class="wheel-notch"></div>
-            </div>
+            <div class="jog-wheel" id="jogWheel"></div>
             <span class="jog-label">JOG</span>
           </div>
         </div>
@@ -200,14 +191,7 @@
           </div>
         </div>
         
-        <div class="instruction-box">
-          <strong>How to capture other tab audio:</strong>
-          <ol>
-            <li>Click <em>"Share Tab Audio"</em>.</li>
-            <li>In the browser prompt, select the <strong>Chrome/Edge Tab</strong> option.</li>
-            <li>Choose the tab playing audio and <strong class="text-warning">check "Share tab audio"</strong> before sharing!</li>
-          </ol>
-        </div>
+
       </div>
     </div>
   </div>
