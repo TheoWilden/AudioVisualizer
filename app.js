@@ -11,6 +11,15 @@ const state = {
   stream: null,
   gainNode: null,        // Overall capture gain
   monitorNode: null,     // Pass-through to speakers
+  fileAudioElement: null, // HTMLMediaElement for local files
+  fileSourceNode: null,   // MediaElementAudioSourceNode
+  fileAudioUrl: null,     // Blob URL for loaded file
+  
+  // Recording State
+  isRecording: false,
+  mediaRecorder: null,
+  recordedChunks: [],
+  recordingAudioDest: null,
   
   // Signal Generator Nodes
   genNode: null,         // OscillatorNode or AudioBufferSourceNode (noise)
@@ -64,7 +73,6 @@ const state = {
     waterfallSpeed: 2,    // pixels scrolled per frame
     maxHold: true,          // render max hold cyan trace
     monitor: true,          // hear the captured audio
-    atten: 0,               // RF Attenuation in dB (shifts graph)
     lna: true,              // LNA gain (+10dB boost)
     smoothing: 0.25,        // Web Audio smoothing
     
@@ -100,6 +108,19 @@ const DOM = {
   btnStartCapture: document.getElementById('btnStartCapture'),
   btnStartMic: document.getElementById('btnStartMic'),
   btnStopAudio: document.getElementById('btnStopAudio'),
+  btnLoadFile: document.getElementById('btnLoadFile'),
+  audioFileInput: document.getElementById('audioFileInput'),
+  btnRecordVideo: document.getElementById('btnRecordVideo'),
+  recordText: document.getElementById('recordText'),
+  
+  // File Player Controls
+  filePlayerContainer: document.getElementById('filePlayerContainer'),
+  fileName: document.getElementById('fileName'),
+  fileTime: document.getElementById('fileTime'),
+  btnPlayPause: document.getElementById('btnPlayPause'),
+  playPauseIcon: document.getElementById('playPauseIcon'),
+  playPauseText: document.getElementById('playPauseText'),
+  fileProgress: document.getElementById('fileProgress'),
   
   // (Signal Gen & Cosmetic Controls are now handled purely via internal state settings)
   
@@ -118,7 +139,6 @@ const DOM = {
   // HUD Labels
   hudMarkerInfo: document.getElementById('hudMarkerInfo'),
   hudRefLevel: document.getElementById('hudRefLevel'),
-  hudAtten: document.getElementById('hudAtten'),
   hudLna: document.getElementById('hudLna'),
   hudDbDiv: document.getElementById('hudDbDiv'),
   hudRbw: document.getElementById('hudRbw'),
@@ -196,9 +216,10 @@ function initAudio() {
     state.analyser.fftSize = state.settings.fftSize;
     state.analyser.smoothingTimeConstant = state.settings.smoothing;
     
-    // Create Master Gain Node
+    // Create Master Gain Node (RF Input stage)
     state.gainNode = state.audioCtx.createGain();
     state.gainNode.gain.value = 1.0;
+    state.gainNode.connect(state.analyser);
     
     // Create Monitor Pass-Through Node (to let users hear what they play)
     state.monitorNode = state.audioCtx.createGain();
@@ -210,12 +231,13 @@ function initAudio() {
     
     // Setup Signal Generator gain
     state.genGainNode = state.audioCtx.createGain();
-    // Signal generator feeds directly into the visualizer analyser
-    state.genGainNode.connect(state.analyser);
+    // Signal generator feeds into the front-end RF input gainNode
+    state.genGainNode.connect(state.gainNode);
     // Gen output level based on volume state setting
     state.genGainNode.gain.value = parseInt(state.settings.genVolume) / 100;
     
     initDataArrays();
+    updatePhysicalGain();
     return true;
   } catch (error) {
     console.error("Failed to initialize AudioContext:", error);
@@ -259,7 +281,6 @@ async function startTabCapture() {
     // Connect stream audio to audio node
     state.sourceNode = state.audioCtx.createMediaStreamSource(captureStream);
     state.sourceNode.connect(state.gainNode);
-    state.gainNode.connect(state.analyser);
     
     // Handle stream termination (user clicks 'Stop Sharing' in browser bar)
     audioTracks[0].onended = () => {
@@ -297,7 +318,6 @@ async function startMicCapture() {
     state.stream = micStream;
     state.sourceNode = state.audioCtx.createMediaStreamSource(micStream);
     state.sourceNode.connect(state.gainNode);
-    state.gainNode.connect(state.analyser);
     
     state.activeSourceType = 'mic';
     DOM.audioSourceHud.innerText = "SOURCE: MICROPHONE";
@@ -325,14 +345,732 @@ function stopAllInputs() {
     state.stream.getTracks().forEach(track => track.stop());
     state.stream = null;
   }
+  if (state.fileAudioElement) {
+    state.fileAudioElement.pause();
+  }
   if (state.sourceNode) {
     state.sourceNode.disconnect();
     state.sourceNode = null;
   }
   
+  DOM.filePlayerContainer.classList.add('hidden');
+  
   DOM.audioSourceHud.innerText = "SOURCE: DISCONNECTED";
   DOM.audioSourceHud.classList.remove('connected');
   state.activeSourceType = 'disconnected';
+}
+
+// --- Front-End LNA & Calibration Helpers ---
+function getOffsetDb() {
+  // Real LNA logic compensation:
+  // Since we apply physical pre-amplifier gain of (LNA ? 15 : 0),
+  // we subtract that same physical gain to keep the display calibrated.
+  const physicalGainDb = state.settings.lna ? 15 : 0;
+  return -physicalGainDb;
+}
+
+function updatePhysicalGain() {
+  if (!state.audioCtx || !state.gainNode) return;
+  
+  // Real LNA logic:
+  // LNA ON gives +15 dB boost to the physical input signal.
+  const physicalGainDb = state.settings.lna ? 15 : 0;
+  
+  // Convert dB to linear gain: gain = 10^(dB/20)
+  const linearGain = Math.pow(10, physicalGainDb / 20);
+  
+  // Smoothly transition the gain value to avoid audio pops/clicks and display glitches
+  state.gainNode.gain.setTargetAtTime(linearGain, state.audioCtx.currentTime, 0.05);
+}
+
+function renderCompositeCanvas() {
+  if (!DOM.compositeCanvas || !DOM.compositeCtx) return;
+  const comp = DOM.compositeCanvas;
+  const ctx = DOM.compositeCtx;
+  const spec = DOM.spectrumCanvas;
+  const water = DOM.waterfallCanvas;
+  
+  const w = comp.width;
+  const h = comp.height;
+  
+  // Draw spectrum background & canvas
+  ctx.drawImage(spec, 0, 0);
+  
+  // Draw divider line
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+  ctx.fillRect(0, spec.height, w, 6);
+  
+  // Draw waterfall canvas
+  ctx.drawImage(water, 0, spec.height + 6);
+  
+  // Draw HUD overlay
+  drawHudToCanvasContext(ctx);
+  
+  // Draw Touch Menu overlay
+  if (state.menu.active) {
+    drawTouchMenuToCanvasContext(ctx);
+  }
+}
+
+function drawHudToCanvasContext(ctx) {
+  const w = DOM.spectrumCanvas.width;
+  const specH = DOM.spectrumCanvas.height;
+  
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '11px "Share Tech Mono", monospace';
+  ctx.shadowBlur = 1;
+  ctx.shadowColor = '#000000';
+  
+  const offsetDb = getOffsetDb();
+  
+  // Marker Info
+  let markerText = "";
+  if (state.marker.active) {
+    const freqString = formatFrequency(state.marker.freq);
+    markerText = `▶ 1T ${freqString} ${state.marker.db.toFixed(1)}dB`;
+    ctx.fillStyle = '#ffff00';
+  } else {
+    const peak = getPeakFrequencyInfo();
+    const freqString = formatFrequency(peak.freq);
+    markerText = `▶ 1T ${freqString} ${(peak.db + offsetDb).toFixed(1)}dB`;
+    ctx.fillStyle = '#39ff14';
+  }
+  ctx.fillText(markerText, 10, 20);
+  
+  // Ref Level
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(`${state.settings.refLevel} dBm`, w - 75, 20);
+  
+  // LNA Status
+  ctx.fillStyle = state.settings.lna ? '#39ff14' : '#64748b';
+  ctx.fillText(state.settings.lna ? "LNA ON" : "LNA OFF", 10, 36);
+  
+  // db/div
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(`${state.settings.dbDiv} dB/`, w - 50, 36);
+  
+  // RBW, VBW, Sweep
+  ctx.fillStyle = '#8ba9ff';
+  if (state.audioCtx) {
+    const rbwHz = Math.round(state.audioCtx.sampleRate / state.settings.fftSize);
+    const sweepMs = Math.round(state.settings.fftSize * 1.5);
+    ctx.fillText(`RBW: ${rbwHz}Hz`, 10, 65);
+    ctx.fillText(`VBW: ${rbwHz}Hz`, 10, 80);
+    ctx.fillText(`Sweep: ${sweepMs}ms`, 10, 95);
+  }
+  
+  // Audio Source HUD
+  ctx.fillStyle = state.activeSourceType !== 'disconnected' ? '#00ffff' : '#ff3131';
+  ctx.fillText(`SOURCE: ${state.activeSourceType.toUpperCase()}`, w - 150, 65);
+  
+  // Bottom row frequency limits
+  ctx.fillStyle = '#ffff00';
+  ctx.fillText(`START ${formatFrequency(state.settings.minFreq)}`, 10, specH - 8);
+  const span = state.settings.maxFreq - state.settings.minFreq;
+  ctx.fillText(`SPAN ${formatFrequency(span)}`, w / 2 - 50, specH - 8);
+  ctx.fillText(`STOP ${formatFrequency(state.settings.maxFreq)}`, w - 120, specH - 8);
+  
+  // Battery Indicator
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(w - 55, specH - 18, 18, 10);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(w - 37, specH - 15, 2, 4); // tip
+  ctx.fillStyle = '#39ff14';
+  ctx.fillRect(w - 53, specH - 16, 14 * 0.85, 6); // level
+  
+  ctx.shadowBlur = 0;
+}
+
+function drawTouchMenuToCanvasContext(ctx) {
+  const w = DOM.spectrumCanvas.width;
+  const menuW = 120;
+  const totalH = DOM.compositeCanvas.height;
+  
+  // Background
+  ctx.fillStyle = 'rgba(4, 8, 8, 0.95)';
+  ctx.fillRect(w - menuW, 0, menuW, totalH);
+  
+  // Left border
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+  ctx.fillRect(w - menuW, 0, 2, totalH);
+  
+  // Header
+  ctx.fillStyle = '#121818';
+  ctx.fillRect(w - menuW + 2, 0, menuW - 2, 30);
+  ctx.fillStyle = '#ffff00';
+  ctx.font = 'bold 10px "Orbitron", sans-serif';
+  ctx.fillText("MENU", w - menuW + 40, 18);
+  
+  // Sub-items
+  const buttons = DOM.menuList.getElementsByTagName('button');
+  ctx.font = '11px "Share Tech Mono", monospace';
+  
+  for (let i = 0; i < buttons.length; i++) {
+    const y = 30 + i * 36;
+    if (y > totalH) break;
+    
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.beginPath();
+    ctx.moveTo(w - menuW + 2, y + 36);
+    ctx.lineTo(w, y + 36);
+    ctx.stroke();
+    
+    const text = buttons[i].innerText;
+    ctx.fillStyle = buttons[i].classList.contains('active-item') ? '#ffff00' : (buttons[i].classList.contains('back-btn') ? '#ff3131' : '#ffffff');
+    ctx.fillText(text, w - menuW + 10, y + 22);
+  }
+}
+
+// --- In-Place FFT Implementation & Offline Video/Audio Muxing ---
+function bitReverse(re, im) {
+  const n = re.length;
+  let j = 0;
+  for (let i = 0; i < n; i++) {
+    if (i < j) {
+      let temp = re[i]; re[i] = re[j]; re[j] = temp;
+      temp = im[i]; im[i] = im[j]; im[j] = temp;
+    }
+    let bit = n >> 1;
+    while (bit > 0 && j >= bit) {
+      j -= bit;
+      bit >>= 1;
+    }
+    j += bit;
+  }
+}
+
+function fft(re, im) {
+  const n = re.length;
+  bitReverse(re, im);
+  
+  for (let len = 2; len <= n; len <<= 1) {
+    const angle = -2 * Math.PI / len;
+    const wlen_r = Math.cos(angle);
+    const wlen_i = Math.sin(angle);
+    for (let i = 0; i < n; i += len) {
+      let w_r = 1;
+      let w_i = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const u_r = re[i + j];
+        const u_i = im[i + j];
+        const t_r = re[i + j + len / 2] * w_r - im[i + j + len / 2] * w_i;
+        const t_i = re[i + j + len / 2] * w_i + im[i + j + len / 2] * w_r;
+        re[i + j] = u_r + t_r;
+        im[i + j] = u_i + t_i;
+        re[i + j + len / 2] = u_r - t_r;
+        im[i + j + len / 2] = u_i - t_i;
+        const next_w_r = w_r * wlen_r - w_i * wlen_i;
+        const next_w_i = w_r * wlen_i + w_i * wlen_r;
+        w_r = next_w_r;
+        w_i = next_w_i;
+      }
+    }
+  }
+}
+
+let renderCancelRequested = false;
+
+async function startRecording() {
+  if (state.isRecording || !state.fileAudioUrl) return;
+  
+  renderCancelRequested = false;
+  DOM.recordText.innerText = "Decoding...";
+  DOM.btnRecordVideo.classList.remove('btn-secondary');
+  DOM.btnRecordVideo.classList.add('btn-danger');
+  DOM.fileProgress.disabled = true;
+  state.isRecording = true;
+  
+  // Pause any active real-time playback
+  if (state.fileAudioElement) {
+    state.fileAudioElement.pause();
+    updatePlayPauseUI(false);
+  }
+  
+  // Stop real-time visualizer loop
+  state.renderActive = false;
+  if (state.animationFrameId) {
+    cancelAnimationFrame(state.animationFrameId);
+    state.animationFrameId = null;
+  }
+  
+  try {
+    // Ensure the main audio context is active
+    if (state.audioCtx && state.audioCtx.state === 'suspended') {
+      try {
+        await state.audioCtx.resume();
+      } catch (e) {
+        console.warn("Could not resume main audio context:", e);
+      }
+    }
+
+    // 1. Fetch and decode audio file
+    const response = await fetch(state.fileAudioUrl);
+    const arrayBuffer = await response.arrayBuffer();
+    const audioBuffer = await state.audioCtx.decodeAudioData(arrayBuffer);
+    
+    if (renderCancelRequested) {
+      resetRecordingState();
+      return;
+    }
+    
+    // 2. Resample the decoded audio buffer to 48000 Hz in JavaScript
+    // This avoids browser-specific OfflineAudioContext hangs, autoplay policy locks, and audio thread deadlocks.
+    DOM.recordText.innerText = "Resampling 0%";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    
+    const targetSampleRate = 48000;
+    
+    // Retrieve duration from the audio element (more reliable) or fallback to decoded buffer
+    let duration = audioBuffer.duration;
+    if (state.fileAudioElement && state.fileAudioElement.duration && isFinite(state.fileAudioElement.duration) && state.fileAudioElement.duration > 0) {
+      duration = state.fileAudioElement.duration;
+    }
+    
+    // Safety check: ensure duration is finite, positive, and reasonable
+    if (!isFinite(duration) || isNaN(duration) || duration <= 0) {
+      throw new Error("Invalid audio duration: " + duration);
+    }
+    
+    // Limit maximum duration to 1 hour (3600 seconds) to prevent memory issues
+    if (duration > 3600) {
+      duration = 3600;
+    }
+    
+    const originalSampleRate = audioBuffer.sampleRate;
+    if (!isFinite(originalSampleRate) || isNaN(originalSampleRate) || originalSampleRate <= 0) {
+      throw new Error("Invalid original sample rate: " + originalSampleRate);
+    }
+    
+    let originalChannelData;
+    if (audioBuffer.numberOfChannels > 0) {
+      originalChannelData = audioBuffer.getChannelData(0);
+    } else {
+      // Create a silent buffer if there are no audio tracks
+      originalChannelData = new Float32Array(Math.ceil(duration * originalSampleRate));
+    }
+    
+    const targetLength = Math.ceil(duration * targetSampleRate);
+    const channelData = new Float32Array(targetLength);
+    
+    const rateRatio = originalSampleRate / targetSampleRate;
+    
+    // Yield and update progress every 100,000 samples to keep the UI highly responsive
+    const yieldInterval = 100000;
+    for (let i = 0; i < targetLength; i++) {
+      if (i > 0 && i % yieldInterval === 0) {
+        if (renderCancelRequested) {
+          resetRecordingState();
+          return;
+        }
+        const resamplePct = Math.round((i / targetLength) * 100);
+        DOM.recordText.innerText = `Resampling ${resamplePct}%`;
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      
+      const srcIdx = i * rateRatio;
+      const index = Math.floor(srcIdx);
+      const fraction = srcIdx - index;
+      
+      const val1 = (index >= 0 && index < originalChannelData.length) ? originalChannelData[index] : 0;
+      const val2 = (index + 1 >= 0 && index + 1 < originalChannelData.length) ? originalChannelData[index + 1] : val1;
+      
+      channelData[i] = val1 + fraction * (val2 - val1);
+    }
+    DOM.recordText.innerText = "Resampling 100%";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    
+    // 3. Dynamically import webm-muxer
+    DOM.recordText.innerText = "Importing muxer...";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const { Muxer, ArrayBufferTarget } = await import('https://cdn.jsdelivr.net/npm/webm-muxer/+esm');
+    
+    if (renderCancelRequested) {
+      resetRecordingState();
+      return;
+    }
+
+    DOM.recordText.innerText = "Muxer init...";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    // Create Muxer
+    const muxer = new Muxer({
+      target: new ArrayBufferTarget(),
+      video: {
+        codec: 'V_VP8',
+        width: 880,
+        height: 480
+      },
+      audio: {
+        codec: 'A_OPUS',
+        numberOfChannels: 1,
+        sampleRate: targetSampleRate
+      }
+    });
+    
+    if (typeof VideoEncoder === 'undefined' || typeof AudioEncoder === 'undefined') {
+      throw new Error("WebCodecs (VideoEncoder/AudioEncoder) is not supported in this browser. Please use Chrome or Edge.");
+    }
+
+    DOM.recordText.innerText = "Video Encoder init...";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    // 4. Create WebCodecs Encoders
+    const videoEncoder = new VideoEncoder({
+      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+      error: (e) => {
+        console.error("VideoEncoder error:", e);
+        alert("VideoEncoder error: " + e.message);
+      }
+    });
+    videoEncoder.configure({
+      codec: 'vp8',
+      width: 880,
+      height: 480,
+      bitrate: 1500000
+    });
+    
+    DOM.recordText.innerText = "Audio Encoder init...";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const audioEncoder = new AudioEncoder({
+      output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+      error: (e) => {
+        console.error("AudioEncoder error:", e);
+        alert("AudioEncoder error: " + e.message);
+      }
+    });
+    audioEncoder.configure({
+      codec: 'opus',
+      numberOfChannels: 1,
+      sampleRate: targetSampleRate,
+      bitrate: 128000
+    });
+    
+    if (renderCancelRequested) {
+      resetRecordingState();
+      return;
+    }
+    
+    DOM.recordText.innerText = "Canvas init...";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    // 5. Setup composite canvases
+    if (!DOM.compositeCanvas) {
+      DOM.compositeCanvas = document.createElement('canvas');
+      DOM.compositeCanvas.width = 880;
+      DOM.compositeCanvas.height = 480;
+      DOM.compositeCtx = DOM.compositeCanvas.getContext('2d');
+    }
+    
+    DOM.recordText.innerText = "Window init...";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    // Pre-calculate Hann window of fftSize
+    const fftSize = state.settings.fftSize;
+    const binCount = fftSize / 2;
+    const hannWindow = new Float32Array(fftSize);
+    for (let i = 0; i < fftSize; i++) {
+      hannWindow[i] = 0.5 * (1 - Math.cos(2 * Math.PI * i / (fftSize - 1)));
+    }
+    
+    // Override visualizer data arrays for background processing
+    state.dataArray = new Float32Array(binCount);
+    state.maxHoldArray = new Float32Array(binCount);
+    state.maxHoldArray.fill(-120);
+    
+    const totalFrames = Math.ceil(duration * 30);
+    let frameIndex = 0;
+    let audioSamplesEncoded = 0;
+    
+    DOM.recordText.innerText = "Starting render...";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    
+    // 6. Frame rendering batch loop (runs fast offline but yields to keep browser responsive)
+    async function renderBatch() {
+      if (renderCancelRequested) {
+        resetRecordingState();
+        return;
+      }
+      
+      const startTime = performance.now();
+      // Render multiple frames within a time budget (30ms if tab is visible, 200ms if hidden to render faster in background)
+      const budget = document.hidden ? 200 : 30;
+      
+      while (frameIndex < totalFrames && (performance.now() - startTime) < budget) {
+        const timestampUs = Math.round((frameIndex / 30) * 1000000);
+        const centerSample = Math.round((frameIndex / 30) * targetSampleRate);
+        const startSrc = centerSample - fftSize / 2;
+        
+        // Extract samples
+        const fftRe = new Float32Array(fftSize);
+        const fftIm = new Float32Array(fftSize);
+        
+        for (let i = 0; i < fftSize; i++) {
+          const srcIdx = startSrc + i;
+          const val = (srcIdx >= 0 && srcIdx < channelData.length) ? channelData[srcIdx] : 0;
+          fftRe[i] = val * hannWindow[i]; // Apply windowing
+          fftIm[i] = 0;
+        }
+        
+        // Run Fast Fourier Transform in-place
+        fft(fftRe, fftIm);
+        
+        // Compute decibels for positive frequency bins
+        for (let k = 0; k < binCount; k++) {
+          const mag = Math.sqrt(fftRe[k]*fftRe[k] + fftIm[k]*fftIm[k]);
+          const normMag = (mag / fftSize) * 2; // scale Hann window amplitude
+          const dbVal = 20 * Math.log10(Math.max(normMag, 1e-8));
+          state.dataArray[k] = dbVal;
+          
+          // Max hold peak decay
+          if (state.settings.maxHold) {
+            if (dbVal > state.maxHoldArray[k]) {
+              state.maxHoldArray[k] = dbVal;
+            } else {
+              state.maxHoldArray[k] = Math.max(state.maxHoldArray[k] - 0.1, -120);
+            }
+          }
+        }
+        
+        // Render canvas views visually in-place
+        drawSpectrum();
+        drawWaterfall();
+        renderCompositeCanvas();
+        
+        // Feed frame to encoder
+        const videoFrame = new VideoFrame(DOM.compositeCanvas, { timestamp: timestampUs });
+        videoEncoder.encode(videoFrame);
+        videoFrame.close();
+        
+        frameIndex++;
+      }
+      
+      // Encode matching audio segment for the processed video frames
+      const targetAudioSamples = Math.min(channelData.length, Math.round((frameIndex / 30) * targetSampleRate));
+      const audioChunkSize = 2048;
+      
+      while (audioSamplesEncoded < targetAudioSamples) {
+        const chunkLength = Math.min(audioChunkSize, targetAudioSamples - audioSamplesEncoded);
+        if (chunkLength <= 0) break;
+        
+        const chunkData = channelData.subarray(audioSamplesEncoded, audioSamplesEncoded + chunkLength);
+        const audioTimestampUs = Math.round((audioSamplesEncoded / targetSampleRate) * 1000000);
+        
+        const audioData = new AudioData({
+          format: 'f32-planar',
+          sampleRate: targetSampleRate,
+          numberOfFrames: chunkLength,
+          numberOfChannels: 1,
+          timestamp: audioTimestampUs,
+          data: chunkData
+        });
+        
+        audioEncoder.encode(audioData);
+        audioData.close();
+        
+        audioSamplesEncoded += chunkLength;
+      }
+      
+      // Update UI feedback
+      const pct = Math.round((frameIndex / totalFrames) * 100);
+      DOM.recordText.innerText = `Render ${pct}%`;
+      DOM.fileProgress.value = pct;
+      
+      const renderedSecs = (frameIndex / totalFrames) * duration;
+      DOM.fileTime.innerText = `Render: ${formatTime(renderedSecs)} / ${formatTime(duration)}`;
+      
+      if (frameIndex < totalFrames) {
+        setTimeout(renderBatch, 0);
+      } else {
+        // 7. Finalize video compilation
+        DOM.recordText.innerText = "Finishing...";
+        
+        await Promise.all([
+          videoEncoder.flush(),
+          audioEncoder.flush()
+        ]);
+        muxer.finalize();
+        
+        // Download
+        const blob = new Blob([muxer.target.buffer], { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.style.display = 'none';
+        a.href = url;
+        const cleanName = DOM.fileName.innerText.replace(/\.[^/.]+$/, "");
+        a.download = `${cleanName}_tinysa_render.webm`;
+        document.body.appendChild(a);
+        a.click();
+        
+        setTimeout(() => {
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        }, 100);
+        
+        resetRecordingState();
+      }
+    }
+    
+    // Start batch loop
+    setTimeout(renderBatch, 0);
+    
+  } catch (err) {
+    console.error("Offline render failed:", err);
+    alert("Rendering failed or WebCodecs is not supported.");
+    resetRecordingState();
+  }
+}
+
+function resetRecordingState() {
+  state.isRecording = false;
+  DOM.btnRecordVideo.classList.remove('btn-danger');
+  DOM.btnRecordVideo.classList.add('btn-secondary');
+  DOM.recordText.innerText = "Record";
+  DOM.fileProgress.disabled = false;
+  
+  if (state.fileAudioElement) {
+    const cur = state.fileAudioElement.currentTime;
+    const dur = state.fileAudioElement.duration;
+    DOM.fileProgress.value = dur ? (cur / dur) * 100 : 0;
+    DOM.fileTime.innerText = `${formatTime(cur)} / ${formatTime(dur)}`;
+  }
+  
+  // Re-initialize analyser arrays and restart live visualizer loop
+  if (state.analyser) {
+    initDataArrays();
+  }
+  startVisualizerLoop();
+}
+
+function stopRecording() {
+  if (!state.isRecording) return;
+  renderCancelRequested = true;
+}
+
+function toggleRecording() {
+  if (state.isRecording) {
+    stopRecording();
+  } else {
+    startRecording();
+  }
+}
+
+// --- Local File Player Functions ---
+let isDraggingProgress = false;
+
+function formatTime(seconds) {
+  if (isNaN(seconds) || !isFinite(seconds)) return "0:00";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+function updatePlayPauseUI(isPlaying) {
+  if (isPlaying) {
+    DOM.playPauseIcon.innerText = "⏸";
+    DOM.playPauseText.innerText = "Pause";
+  } else {
+    DOM.playPauseIcon.innerText = "▶";
+    DOM.playPauseText.innerText = "Play";
+  }
+}
+
+function togglePlayPause() {
+  if (!state.fileAudioElement || state.activeSourceType !== 'file') return;
+  
+  if (state.fileAudioElement.paused) {
+    state.fileAudioElement.play()
+      .then(() => {
+        updatePlayPauseUI(true);
+      })
+      .catch(err => {
+        console.error("Play failed:", err);
+      });
+  } else {
+    state.fileAudioElement.pause();
+    updatePlayPauseUI(false);
+  }
+}
+
+function handleFileSelect(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  // Reset target value so the same file can be loaded consecutively
+  event.target.value = '';
+
+  if (!initAudio()) return;
+  stopAllInputs();
+
+  if (!state.fileAudioElement) {
+    state.fileAudioElement = document.createElement('audio');
+    state.fileAudioElement.crossOrigin = "anonymous";
+    state.fileSourceNode = state.audioCtx.createMediaElementSource(state.fileAudioElement);
+
+    // Track state updates
+    state.fileAudioElement.addEventListener('timeupdate', () => {
+      if (!isDraggingProgress && state.fileAudioElement) {
+        const current = state.fileAudioElement.currentTime;
+        const duration = state.fileAudioElement.duration || 0;
+        if (duration > 0) {
+          DOM.fileProgress.value = (current / duration) * 100;
+        } else {
+          DOM.fileProgress.value = 0;
+        }
+        DOM.fileTime.innerText = `${formatTime(current)} / ${formatTime(duration)}`;
+      }
+    });
+
+    state.fileAudioElement.addEventListener('durationchange', () => {
+      if (state.fileAudioElement) {
+        const current = state.fileAudioElement.currentTime;
+        const duration = state.fileAudioElement.duration || 0;
+        DOM.fileTime.innerText = `${formatTime(current)} / ${formatTime(duration)}`;
+      }
+    });
+
+    state.fileAudioElement.addEventListener('ended', () => {
+      updatePlayPauseUI(false);
+      DOM.fileProgress.value = 0;
+      if (state.fileAudioElement) {
+        state.fileAudioElement.currentTime = 0;
+      }
+      if (state.isRecording) {
+        stopRecording();
+      }
+    });
+  }
+
+  // Revoke old blob URL
+  if (state.fileAudioUrl) {
+    URL.revokeObjectURL(state.fileAudioUrl);
+  }
+  state.fileAudioUrl = URL.createObjectURL(file);
+  state.fileAudioElement.src = state.fileAudioUrl;
+
+  // Route file element source to analyser
+  state.sourceNode = state.fileSourceNode;
+  state.sourceNode.connect(state.gainNode);
+
+  state.activeSourceType = 'file';
+  DOM.audioSourceHud.innerText = "SOURCE: FILE INPUT";
+  DOM.audioSourceHud.classList.add('connected');
+
+  DOM.fileName.innerText = file.name;
+  DOM.fileTime.innerText = "0:00 / 0:00";
+  DOM.fileProgress.value = 0;
+
+  DOM.filePlayerContainer.classList.remove('hidden');
+  showDisconnectButton(true);
+
+  // Play audio
+  state.fileAudioElement.play()
+    .then(() => {
+      updatePlayPauseUI(true);
+    })
+    .catch(err => {
+      console.warn("Autoplay was blocked or failed:", err);
+      updatePlayPauseUI(false);
+    });
+
+  startVisualizerLoop();
+  resumeAudioContext();
 }
 
 // Main stop handler
@@ -525,6 +1263,10 @@ function startVisualizerLoop() {
     drawSpectrum();
     drawWaterfall();
     
+    if (state.isRecording) {
+      renderCompositeCanvas();
+    }
+    
     state.animationFrameId = requestAnimationFrame(loop);
   }
   
@@ -600,9 +1342,7 @@ function drawSpectrum() {
   if (!state.dataArray) return;
   
   // Apply visual adjustments: attenuation and LNA state
-  // Atten subtracts from the signal (so moves graph down)
-  // LNA boosts signal (+10dB)
-  const offsetDb = -state.settings.atten + (state.settings.lna ? 10 : 0);
+  const offsetDb = getOffsetDb();
   
   // 3. Render Max Hold Trace (Cyan)
   if (state.settings.maxHold && state.maxHoldArray) {
@@ -818,7 +1558,7 @@ function drawWaterfall() {
   
   // 2. Draw new row of pixels at the top of offscreen canvas
   const imgData = offCtx.createImageData(w, speed);
-  const offsetDb = -state.settings.atten + (state.settings.lna ? 10 : 0);
+  const offsetDb = getOffsetDb();
   
   for (let x = 0; x < w; x++) {
     const freq = getFrequencyFromX(x, w);
@@ -968,8 +1708,6 @@ function formatFrequency(freq) {
 
 function updateHUDLabels() {
   DOM.hudRefLevel.innerText = `${state.settings.refLevel} dBm`;
-  DOM.hudAtten.innerText = `Atten ${state.settings.atten}dB`;
-  DOM.hudAtten.className = state.settings.atten > 0 ? "hud-item text-green bold" : "hud-item text-green";
   DOM.hudLna.innerText = state.settings.lna ? "LNA ON" : "LNA OFF";
   DOM.hudLna.className = state.settings.lna ? "hud-item text-green bold" : "hud-item text-muted";
   
@@ -989,6 +1727,8 @@ function updateHUDLabels() {
     const sweepMs = Math.round(state.settings.fftSize * 1.5);
     DOM.hudSweep.innerText = `Sweep: ${sweepMs}ms`;
   }
+  
+  updatePhysicalGain();
 }
 
 // Toggles physical cosmetic themes
@@ -1019,7 +1759,7 @@ function handleScreenTap(event) {
     // Left-click sets/moves the marker
     const scaleX = (clickX / specRect.width) * DOM.spectrumCanvas.width;
     const freq = getFrequencyFromX(scaleX, DOM.spectrumCanvas.width);
-    const offsetDb = -state.settings.atten + (state.settings.lna ? 10 : 0);
+    const offsetDb = getOffsetDb();
     const db = getLiveDbForFreq(freq) + offsetDb;
     
     state.marker.active = true;
@@ -1102,11 +1842,7 @@ function renderMenuList() {
       renderMenuList();
     });
 
-    addMenuButton(`ATTEN: ${state.settings.atten}dB`, () => {
-      state.settings.atten = state.settings.atten === 0 ? 10 : (state.settings.atten === 10 ? 20 : 0);
-      updateHUDLabels();
-      renderMenuList();
-    });
+
 
     addMenuButton(`LNA: ${state.settings.lna ? "ON" : "OFF"}`, () => {
       state.settings.lna = !state.settings.lna;
@@ -1201,7 +1937,7 @@ function renderMenuList() {
     // Clear and navigate active markers
     addMenuButton("PEAK TRACK", () => {
       const peak = getPeakFrequencyInfo();
-      const offsetDb = -state.settings.atten + (state.settings.lna ? 10 : 0);
+      const offsetDb = getOffsetDb();
       
       state.marker.active = true;
       state.marker.freq = peak.freq;
@@ -1381,6 +2117,34 @@ function setupEventListeners() {
   DOM.btnStartCapture.addEventListener('click', startTabCapture);
   DOM.btnStartMic.addEventListener('click', startMicCapture);
   DOM.btnStopAudio.addEventListener('click', disconnectAudio);
+  
+  // File selection and playback event listeners
+  DOM.audioFileInput.addEventListener('change', handleFileSelect);
+  
+  DOM.btnPlayPause.addEventListener('click', togglePlayPause);
+  DOM.btnRecordVideo.addEventListener('click', toggleRecording);
+  
+  DOM.fileProgress.addEventListener('mousedown', () => {
+    isDraggingProgress = true;
+  });
+  DOM.fileProgress.addEventListener('touchstart', () => {
+    isDraggingProgress = true;
+  });
+  
+  DOM.fileProgress.addEventListener('input', () => {
+    if (state.fileAudioElement && state.fileAudioElement.duration) {
+      const newTime = (parseFloat(DOM.fileProgress.value) / 100) * state.fileAudioElement.duration;
+      DOM.fileTime.innerText = `${formatTime(newTime)} / ${formatTime(state.fileAudioElement.duration)}`;
+      state.fileAudioElement.currentTime = newTime;
+    }
+  });
+  
+  DOM.fileProgress.addEventListener('mouseup', () => {
+    isDraggingProgress = false;
+  });
+  DOM.fileProgress.addEventListener('touchend', () => {
+    isDraggingProgress = false;
+  });
   
   // Clicking Power Switch toggles entire visualizer pause/resume state
   DOM.powerSwitch.addEventListener('click', () => {
