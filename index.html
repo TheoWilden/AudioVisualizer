@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,9 +8,12 @@
   <!-- Google Fonts for Retro/Tech Aesthetics -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Share+Tech+Mono&family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Share+Tech+Mono&family=Inter:wght@300;400;600&display=swap"
+    rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
+
 <body>
   <div class="app-container">
 
@@ -58,14 +62,14 @@
         <div class="screen-bezel-frame">
           <div class="bezel-top-text">
             <span>ZS-407 Spectrum Analyzer 100kHz - 7.3GHz</span>
-            <span class="bezel-brand">SeeSii</span>
+            <span class="bezel-brand">Theo Wilden</span>
           </div>
 
           <!-- The Active Display -->
           <div class="tinysa-screen" id="tinysaScreen">
             <!-- Glass reflection gloss effect -->
             <div class="screen-reflection" id="screenReflection"></div>
-            
+
             <!-- CRT scanline overlays -->
             <div class="crt-scanlines" id="crtScanlines"></div>
 
@@ -73,7 +77,7 @@
             <div class="canvas-container">
               <div class="canvas-wrapper spectrum-wrapper" id="spectrumWrapper">
                 <canvas id="spectrumCanvas" width="880" height="280"></canvas>
-                
+
                 <!-- UI Stat Overlays (Screen HUD) inside Spectrum wrapper -->
                 <div class="screen-hud-overlay">
                   <div class="hud-top-row">
@@ -101,10 +105,10 @@
                   <div class="audio-source-hud" id="audioSourceHud">SOURCE: DISCONNECTED</div>
                 </div>
               </div>
-              
+
               <!-- Resizable separator -->
               <div class="screen-divider-line" id="screenDivider"></div>
-              
+
               <div class="canvas-wrapper waterfall-wrapper" id="waterfallWrapper">
                 <canvas id="waterfallCanvas" width="880" height="194"></canvas>
                 <!-- Battery Indicator -->
@@ -119,7 +123,7 @@
 
             <!-- Touch screen Menu Overlays -->
             <div class="touch-prompt" id="touchPrompt">TAP SCREEN TO CONFIG</div>
-            
+
             <div class="tinysa-touch-menu hidden" id="touchMenu">
               <div class="menu-header">MENU</div>
               <div class="menu-list" id="menuList">
@@ -132,7 +136,7 @@
             <div class="cal-status"><span class="led-dot green"></span> CALIBRATED</div>
             <div class="logo-box">
               <div class="logo-text-large">tinySA</div>
-              <div class="logo-text-small">ULTRA<sup>+</sup></div>
+              <div class="logo-text-small">Inspired</div>
             </div>
           </div>
         </div>
@@ -172,6 +176,28 @@
         <!-- Hidden input for file selection -->
         <input type="file" id="audioFileInput" accept="audio/*,video/*" style="display: none;">
 
+        <!-- YouTube Downloader Input Row -->
+        <div class="youtube-input-row">
+          <div class="input-wrapper">
+            <span class="input-icon">🔗</span>
+            <input type="text" id="youtubeUrlInput" placeholder="Paste YouTube link here..." class="mono">
+          </div>
+          <button class="btn btn-secondary" id="btnLoadYoutube">
+            <span class="btn-icon">⚡</span> Load YouTube
+          </button>
+        </div>
+
+        <!-- YouTube Progress Status (hidden by default) -->
+        <div class="youtube-progress-container hidden" id="youtubeProgressContainer">
+          <div class="youtube-progress-info">
+            <span class="youtube-status-text mono" id="youtubeStatusText">Downloading YouTube audio...</span>
+            <span class="youtube-percent mono" id="youtubePercent">0%</span>
+          </div>
+          <div class="youtube-progress-bar">
+            <div class="youtube-progress-fill" id="youtubeProgressFill"></div>
+          </div>
+        </div>
+
         <!-- File Player Controls Panel (hidden by default) -->
         <div class="file-player-panel hidden" id="filePlayerContainer">
           <div class="file-player-info">
@@ -190,16 +216,18 @@
             </div>
           </div>
         </div>
-        
+
 
       </div>
     </div>
   </div>
 
   <footer class="app-footer">
-    <p>Antigravity Analyzer Webapp © 2026. Made with HTML5, CSS3 Grid/Flexbox, and Canvas APIs. Styled accurately to tinySA Ultra specifications.</p>
+    <p>Antigravity Analyzer Webapp © 2026. Made with HTML5, CSS3 Grid/Flexbox, and Canvas APIs. Styled accurately to
+      tinySA Ultra specifications.</p>
   </footer>
 
   <script src="app.js"></script>
 </body>
+
 </html>
